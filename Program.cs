@@ -1,3 +1,8 @@
+using System.Runtime.InteropServices;
+
+// Le DLL di sistema si caricano solo da System32, mai da cartelle scrivibili dall'utente.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace CambiaAudio;
 
 static class Program

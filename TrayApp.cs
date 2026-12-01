@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 namespace CambiaAudio;
 
@@ -22,6 +23,11 @@ sealed class TrayApp : ApplicationContext
     readonly Chime micOnChime = Chime.MicOn();
     readonly Chime micOffChime = Chime.MicOff();
     readonly System.Windows.Forms.Timer micWatch = new() { Interval = 2000 };
+    readonly DesktopBadge mouseBadge = new();
+    readonly System.Windows.Forms.Timer batteryTimer = new() { Interval = 10_000 };
+    readonly SynchronizationContext ui;
+    MouseBatteryStatus? lastBattery;
+    bool batteryReading;
     bool? micMuted;   // stato mostrato ora nell'icona (null = nessun microfono)
     Icon? trayIcon;
     DateTime lastTooltipUpdate = DateTime.MinValue;
@@ -54,7 +60,56 @@ sealed class TrayApp : ApplicationContext
         // Il muto può cambiare anche da Windows o da altri programmi: l'icona si aggiorna da sola.
         micWatch.Tick += (_, _) => RefreshMicState();
         micWatch.Start();
+
+        // Batteria del mouse: ogni 10 secondi finché non arriva la prima lettura, poi ogni minuto.
+        ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+        batteryTimer.Tick += async (_, _) => await RefreshBatteryAsync();
+        batteryTimer.Start();
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        _ = RefreshBatteryAsync();
     }
+
+    // ---- Batteria del mouse ----
+
+    async Task RefreshBatteryAsync()
+    {
+        if (batteryReading) return;
+        batteryReading = true;
+        try
+        {
+            var (present, status) = await Task.Run(async () =>
+            {
+                string? device = MouseBattery.FindDevice();
+                return device == null
+                    ? (false, (MouseBatteryStatus?)null)
+                    : (true, await MouseBattery.ReadAsync(device));
+            });
+
+            if (!present)
+            {
+                // Ricevitore scollegato: niente indicatore.
+                lastBattery = null;
+                mouseBadge.HideBadge();
+                batteryTimer.Interval = 30_000;
+                return;
+            }
+
+            // Se il mouse è in standby non risponde: si tiene l'ultimo valore letto.
+            if (status != null) lastBattery = status;
+            mouseBadge.ShowStatus(lastBattery);
+            batteryTimer.Interval = lastBattery == null ? 10_000 : 60_000;
+        }
+        catch
+        {
+            // La batteria non è essenziale: si riprova al prossimo giro.
+        }
+        finally
+        {
+            batteryReading = false;
+        }
+    }
+
+    void OnDisplaySettingsChanged(object? sender, EventArgs e) => ui.Post(_ => mouseBadge.Refresh(), null);
 
     // ---- Uscita audio ----
 
@@ -255,6 +310,10 @@ sealed class TrayApp : ApplicationContext
     {
         micWatch.Stop();
         micWatch.Dispose();
+        batteryTimer.Stop();
+        batteryTimer.Dispose();
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        mouseBadge.Dispose();
         hotkeys.Dispose();
         tray.Visible = false;
         tray.Dispose();
