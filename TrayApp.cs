@@ -54,8 +54,10 @@ sealed class TrayApp : ApplicationContext
         var busy = new List<string>();
         if (!hotkeys.Register(OutputHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_A)) busy.Add(OutputHotkeyText);
         if (!hotkeys.Register(MicHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_M)) busy.Add(MicHotkeyText);
-        if (busy.Count > 0)
-            osd.ShowText($"{string.Join(" e ", busy)} già in uso da un altro programma", 5000);
+        var notices = new List<string>();
+        if (busy.Count > 0) notices.Add($"{string.Join(" e ", busy)} già in uso da un altro programma");
+        if (settings.LoadWarning != null) notices.Add(settings.LoadWarning);
+        if (notices.Count > 0) osd.ShowText(string.Join("\n", notices), 6000);
 
         // Il muto può cambiare anche da Windows o da altri programmi: l'icona si aggiorna da sola.
         micWatch.Tick += (_, _) => RefreshMicState();
@@ -257,10 +259,32 @@ sealed class TrayApp : ApplicationContext
         };
         menu.Items.Add(cycleMenu);
 
-        var autostart = new ToolStripMenuItem("Avvia con Windows") { Checked = Autostart.IsEnabled() };
+        var startState = Autostart.GetState();
+        var autostart = new ToolStripMenuItem(startState == AutostartState.DisabledByUser
+            ? "Avvia con Windows (disattivato in Gestione attività)"
+            : "Avvia con Windows")
+        {
+            Checked = startState == AutostartState.On,
+        };
         autostart.Click += (_, _) =>
         {
-            try { Autostart.Set(!Autostart.IsEnabled()); }
+            try
+            {
+                switch (Autostart.GetState())
+                {
+                    case AutostartState.On:
+                        Autostart.Disable();
+                        break;
+                    case AutostartState.Off:
+                        Autostart.Enable();
+                        break;
+                    case AutostartState.DisabledByUser:
+                        // La scelta fatta in Gestione attività non si scavalca: si riattiva da Impostazioni.
+                        osd.ShowText("Riattivalo da Impostazioni > App > Avvio", 4000);
+                        Autostart.OpenStartupSettings();
+                        break;
+                }
+            }
             catch (Exception ex) { osd.ShowText("Errore: " + ex.Message, 4000); }
         };
         menu.Items.Add(autostart);
@@ -304,6 +328,13 @@ sealed class TrayApp : ApplicationContext
         {
             // Il tooltip non è essenziale.
         }
+    }
+
+    /// <summary>Usato quando il programma sta per chiudersi per un errore fatale: niente icona fantasma.</summary>
+    public void RemoveTrayIcon()
+    {
+        try { tray.Visible = false; }
+        catch { /* il processo sta già terminando */ }
     }
 
     protected override void ExitThreadCore()
