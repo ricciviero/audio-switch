@@ -106,6 +106,7 @@ static class Glyphs
     public const string Microphone = "";
     public const string Mouse = "";
     public const string Charging = "";
+    public const string MicrophoneOff = "";  // microfono barrato
 
     public static string FontName { get; } = FontExists("Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets";
 

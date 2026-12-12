@@ -8,10 +8,11 @@ namespace CambiaAudio;
 sealed class TrayApp : ApplicationContext
 {
     const uint MOD_ALT = 0x0001, MOD_CONTROL = 0x0002, MOD_NOREPEAT = 0x4000;
-    const uint VK_A = 0x41, VK_M = 0x4D;
+    // Ctrl+Alt+M è la scorciatoia del microfono dell'app NVIDIA, che parte prima: per il muto si usa Ctrl+Alt+N.
+    const uint VK_A = 0x41, VK_N = 0x4E;
     const int OutputHotkeyId = 1, MicHotkeyId = 2;
     const string OutputHotkeyText = "Ctrl+Alt+A";
-    const string MicHotkeyText = "Ctrl+Alt+M";
+    const string MicHotkeyText = "Ctrl+Alt+N";
     static readonly Color MutedBackground = Color.FromArgb(140, 28, 32);
 
     readonly AppSettings settings = AppSettings.Load();
@@ -23,7 +24,7 @@ sealed class TrayApp : ApplicationContext
     readonly Chime micOnChime = Chime.MicOn();
     readonly Chime micOffChime = Chime.MicOff();
     readonly System.Windows.Forms.Timer micWatch = new() { Interval = 2000 };
-    readonly DesktopBadge mouseBadge = new();
+    readonly DesktopBadge desktopBadge = new();  // microfono e batteria del mouse sul desktop
     readonly System.Windows.Forms.Timer batteryTimer = new() { Interval = 10_000 };
     readonly SynchronizationContext ui;
     MouseBatteryStatus? lastBattery;
@@ -53,7 +54,7 @@ sealed class TrayApp : ApplicationContext
         };
         var busy = new List<string>();
         if (!hotkeys.Register(OutputHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_A)) busy.Add(OutputHotkeyText);
-        if (!hotkeys.Register(MicHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_M)) busy.Add(MicHotkeyText);
+        if (!hotkeys.Register(MicHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_N)) busy.Add(MicHotkeyText);
         var notices = new List<string>();
         if (busy.Count > 0) notices.Add($"{string.Join(" e ", busy)} già in uso da un altro programma");
         if (settings.LoadWarning != null) notices.Add(settings.LoadWarning);
@@ -91,14 +92,14 @@ sealed class TrayApp : ApplicationContext
             {
                 // Ricevitore scollegato: niente indicatore.
                 lastBattery = null;
-                mouseBadge.HideBadge();
+                desktopBadge.HideMouse();
                 batteryTimer.Interval = 30_000;
                 return;
             }
 
             // Se il mouse è in standby non risponde: si tiene l'ultimo valore letto.
             if (status != null) lastBattery = status;
-            mouseBadge.ShowStatus(lastBattery);
+            desktopBadge.ShowMouse(lastBattery);
             batteryTimer.Interval = lastBattery == null ? 10_000 : 60_000;
         }
         catch
@@ -111,7 +112,7 @@ sealed class TrayApp : ApplicationContext
         }
     }
 
-    void OnDisplaySettingsChanged(object? sender, EventArgs e) => ui.Post(_ => mouseBadge.Refresh(), null);
+    void OnDisplaySettingsChanged(object? sender, EventArgs e) => ui.Post(_ => desktopBadge.Refresh(), null);
 
     // ---- Uscita audio ----
 
@@ -179,12 +180,15 @@ sealed class TrayApp : ApplicationContext
         }
     }
 
-    /// <summary>Aggiorna l'icona (pallino rosso = microfono in muto) se lo stato è cambiato.</summary>
+    /// <summary>Aggiorna l'indicatore sul desktop e, se lo stato è cambiato, l'icona (pallino rosso = microfono in muto).</summary>
     void RefreshMicState(bool force = false)
     {
         bool? state;
         try { state = AudioDevices.IsMicMuted(); }
         catch { return; }
+
+        // A ogni giro, così l'indicatore ricompare anche dopo un riavvio di Esplora risorse.
+        desktopBadge.ShowMic(state);
 
         if (!force && state == micMuted && trayIcon != null) return;
         micMuted = state;
@@ -344,7 +348,7 @@ sealed class TrayApp : ApplicationContext
         batteryTimer.Stop();
         batteryTimer.Dispose();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
-        mouseBadge.Dispose();
+        desktopBadge.Dispose();
         hotkeys.Dispose();
         tray.Visible = false;
         tray.Dispose();

@@ -5,9 +5,10 @@ using System.Runtime.InteropServices;
 namespace CambiaAudio;
 
 /// <summary>
-/// Indicatore della batteria del mouse in basso a destra sul desktop.
-/// Resta sopra lo sfondo ma sotto tutte le finestre, non prende mai il focus, lascia passare i clic
-/// alle icone del desktop e resta visibile anche con "Mostra desktop".
+/// Indicatori in basso a destra sul desktop: stato del microfono (rosso e barrato se in muto)
+/// e, accanto, la batteria del mouse.
+/// Restano sopra lo sfondo ma sotto tutte le finestre, non prendono mai il focus, lasciano passare i clic
+/// alle icone del desktop e restano visibili anche con "Mostra desktop".
 /// Come fa: è una finestra trasparente (layered) di proprietà del desktop (Progman), tenuta in fondo
 /// all'ordine delle finestre; un aggancio su WM_WINDOWPOSCHANGING impedisce che venga portata sopra.
 /// </summary>
@@ -15,31 +16,57 @@ sealed partial class DesktopBadge : NativeWindow, IDisposable
 {
     const int LowThreshold = 20;
     static readonly Color NormalColor = Color.White;
-    static readonly Color LowColor = Color.FromArgb(255, 92, 92);
+    static readonly Color AlertColor = Color.FromArgb(255, 92, 92);  // batteria bassa o microfono in muto
 
-    MouseBatteryStatus? status;
+    bool mouseVisible;
+    MouseBatteryStatus? mouseStatus;
+    bool? micMuted;  // null = nessun microfono, l'icona non compare
     nint owner;
     string? lastRender;
 
-    /// <summary>Mostra o aggiorna l'indicatore; null = valore non ancora letto ("--%").</summary>
-    public void ShowStatus(MouseBatteryStatus? value)
+    /// <summary>Mostra o aggiorna la batteria del mouse; null = valore non ancora letto ("--%").</summary>
+    public void ShowMouse(MouseBatteryStatus? value)
     {
-        status = value;
-        if (!EnsureWindow()) return;
-        Render(force: false);
+        mouseVisible = true;
+        mouseStatus = value;
+        Update();
     }
 
-    /// <summary>Nasconde l'indicatore (per esempio quando il ricevitore del mouse è scollegato).</summary>
-    public void HideBadge()
+    /// <summary>Toglie la batteria del mouse (per esempio quando il ricevitore è scollegato).</summary>
+    public void HideMouse()
     {
-        if (Handle != IntPtr.Zero) DestroyHandle();
-        lastRender = null;
+        mouseVisible = false;
+        mouseStatus = null;
+        Update();
+    }
+
+    /// <summary>Mostra lo stato del microfono: true = in muto, false = attivo, null = nessun microfono.</summary>
+    public void ShowMic(bool? muted)
+    {
+        micMuted = muted;
+        Update();
     }
 
     /// <summary>Ridisegna e riposiziona dopo un cambio di risoluzione, scala o schermi.</summary>
     public void Refresh()
     {
         if (Handle != IntPtr.Zero) Render(force: true);
+    }
+
+    void Update()
+    {
+        if (!mouseVisible && micMuted == null)
+        {
+            Destroy();
+            return;
+        }
+        if (EnsureWindow()) Render(force: false);
+    }
+
+    void Destroy()
+    {
+        if (Handle != IntPtr.Zero) DestroyHandle();
+        lastRender = null;
     }
 
     bool EnsureWindow()
@@ -54,7 +81,7 @@ sealed partial class DesktopBadge : NativeWindow, IDisposable
         lastRender = null;
         CreateHandle(new CreateParams
         {
-            Caption = "CambiaAudio - batteria mouse",
+            Caption = "CambiaAudio - indicatori desktop",
             Style = WS_POPUP,
             ExStyle = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             Parent = owner,  // per una finestra popup è il proprietario, non il genitore
@@ -69,11 +96,11 @@ sealed partial class DesktopBadge : NativeWindow, IDisposable
         uint dpi = GetDpiForWindow(Handle);
         float scale = dpi == 0 ? 1f : dpi / 96f;
         Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? Rectangle.Empty;
-        string percent = status is { } s ? $"{s.Percent}%" : "--%";
-        bool charging = status?.Charging == true;
-        bool low = status is { } v && v.Percent < LowThreshold;
+        string percent = mouseStatus is { } s ? $"{s.Percent}%" : "--%";
+        bool charging = mouseStatus?.Charging == true;
+        bool low = mouseStatus is { } v && v.Percent < LowThreshold;
 
-        string key = $"{percent}|{charging}|{low}|{scale}|{area}";
+        string key = $"{micMuted}|{mouseVisible}|{percent}|{charging}|{low}|{scale}|{area}";
         if (!force && key == lastRender)
         {
             KeepAtBottom();
@@ -81,24 +108,40 @@ sealed partial class DesktopBadge : NativeWindow, IDisposable
         }
         lastRender = key;
 
+        // Da sinistra: microfono, poi mouse e percentuale (con il fulmine se è in carica).
+        // Gap = spazio prima del pezzo, in pixel a scala 100%.
+        var pieces = new List<(string Text, bool Glyph, Color Color, float Gap)>();
+        if (micMuted is bool muted)
+            pieces.Add((muted ? Glyphs.MicrophoneOff : Glyphs.Microphone, true, muted ? AlertColor : NormalColor, 0));
+        if (mouseVisible)
+        {
+            Color mouseColor = low ? AlertColor : NormalColor;
+            pieces.Add((Glyphs.Mouse, true, mouseColor, pieces.Count > 0 ? 14 : 0));
+            pieces.Add((percent, false, mouseColor, 5));
+            if (charging) pieces.Add((Glyphs.Charging, true, mouseColor, 3));
+        }
+        if (pieces.Count == 0) return;
+
         using var glyphFont = new Font(Glyphs.FontName, 15f * scale, GraphicsUnit.Pixel);
         using var textFont = new Font("Segoe UI Semibold", 15f * scale, GraphicsUnit.Pixel);
         using var format = (StringFormat)StringFormat.GenericTypographic.Clone();
 
-        SizeF glyphSize, textSize, boltSize;
+        float pad = 4 * scale, x = pad;
+        var xs = new float[pieces.Count];
         using (var probe = new Bitmap(1, 1))
         using (var g = Graphics.FromImage(probe))
         {
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            glyphSize = g.MeasureString(Glyphs.Mouse, glyphFont, PointF.Empty, format);
-            textSize = g.MeasureString(percent, textFont, PointF.Empty, format);
-            boltSize = g.MeasureString(Glyphs.Charging, glyphFont, PointF.Empty, format);
+            for (int i = 0; i < pieces.Count; i++)
+            {
+                x += pieces[i].Gap * scale;
+                xs[i] = x;
+                x += g.MeasureString(pieces[i].Text, pieces[i].Glyph ? glyphFont : textFont, PointF.Empty, format).Width;
+            }
         }
 
-        float pad = 4 * scale, gap = 5 * scale;
         float contentHeight = Math.Max(glyphFont.GetHeight(), textFont.GetHeight());
-        float contentWidth = glyphSize.Width + gap + textSize.Width + (charging ? gap * 0.6f + boltSize.Width : 0);
-        int width = (int)Math.Ceiling(contentWidth + pad * 2);
+        int width = (int)Math.Ceiling(x + pad);
         int height = (int)Math.Ceiling(contentHeight + pad * 2);
         float textY = pad + (contentHeight - textFont.GetHeight()) / 2;
         float glyphY = pad + (contentHeight - glyphFont.GetHeight()) / 2 + 1.5f * scale;
@@ -109,24 +152,22 @@ sealed partial class DesktopBadge : NativeWindow, IDisposable
             g.Clear(Color.Transparent);
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
-            void Draw(Brush brush, float dx, float dy)
+            // shadow = colore unico per l'ombra; null = ogni pezzo con il suo colore.
+            void Draw(Color? shadow, float dx, float dy)
             {
-                float x = pad + dx;
-                g.DrawString(Glyphs.Mouse, glyphFont, brush, x, glyphY + dy, format);
-                x += glyphSize.Width + gap;
-                g.DrawString(percent, textFont, brush, x, textY + dy, format);
-                if (charging)
-                    g.DrawString(Glyphs.Charging, glyphFont, brush, x + textSize.Width + gap * 0.6f, glyphY + dy, format);
+                for (int i = 0; i < pieces.Count; i++)
+                {
+                    var p = pieces[i];
+                    using var brush = new SolidBrush(shadow ?? p.Color);
+                    g.DrawString(p.Text, p.Glyph ? glyphFont : textFont, brush, xs[i] + dx, (p.Glyph ? glyphY : textY) + dy, format);
+                }
             }
 
             // Ombra morbida per leggere il testo su qualsiasi sfondo.
-            using (var soft = new SolidBrush(Color.FromArgb(70, 0, 0, 0)))
-                foreach (var (dx, dy) in new[] { (-1f, 0f), (1f, 0f), (0f, -1f), (0f, 1f), (1.5f, 1.5f) })
-                    Draw(soft, dx * scale, dy * scale);
-            using (var shadow = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
-                Draw(shadow, scale, scale);
-            using (var main = new SolidBrush(low ? LowColor : NormalColor))
-                Draw(main, 0, 0);
+            foreach (var (dx, dy) in new[] { (-1f, 0f), (1f, 0f), (0f, -1f), (0f, 1f), (1.5f, 1.5f) })
+                Draw(Color.FromArgb(70, 0, 0, 0), dx * scale, dy * scale);
+            Draw(Color.FromArgb(150, 0, 0, 0), scale, scale);
+            Draw(null, 0, 0);
         }
 
         int margin = (int)Math.Round(12 * scale);
@@ -173,7 +214,7 @@ sealed partial class DesktopBadge : NativeWindow, IDisposable
         if (m.Msg == WM_DPICHANGED) Render(force: true);
     }
 
-    public void Dispose() => HideBadge();
+    public void Dispose() => Destroy();
 
     // ---- Win32 (user32.dll, gdi32.dll) ----
 
