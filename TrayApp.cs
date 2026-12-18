@@ -13,6 +13,9 @@ sealed class TrayApp : ApplicationContext
     const int OutputHotkeyId = 1, MicHotkeyId = 2;
     const string OutputHotkeyText = "Ctrl+Alt+A";
     const string MicHotkeyText = "Ctrl+Alt+N";
+    // Ctrl+Alt+1, 2, 3: finestra in uso sul primo, secondo o terzo monitor da sinistra (id 11, 12, 13).
+    const uint VK_0 = 0x30;
+    const int MoveHotkeyBaseId = 10, MoveHotkeyCount = 3;
     static readonly Color MutedBackground = Color.FromArgb(140, 28, 32);
 
     readonly AppSettings settings = AppSettings.Load();
@@ -29,6 +32,7 @@ sealed class TrayApp : ApplicationContext
     readonly SynchronizationContext ui;
     MouseBatteryStatus? lastBattery;
     bool batteryReading;
+    bool windowMoving;
     bool? micMuted;   // stato mostrato ora nell'icona (null = nessun microfono)
     Icon? trayIcon;
     DateTime lastTooltipUpdate = DateTime.MinValue;
@@ -51,10 +55,13 @@ sealed class TrayApp : ApplicationContext
         {
             if (id == OutputHotkeyId) CycleOutput();
             else if (id == MicHotkeyId) ToggleMic();
+            else if (id > MoveHotkeyBaseId && id <= MoveHotkeyBaseId + MoveHotkeyCount) _ = MoveWindowAsync(id - MoveHotkeyBaseId);
         };
         var busy = new List<string>();
         if (!hotkeys.Register(OutputHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_A)) busy.Add(OutputHotkeyText);
         if (!hotkeys.Register(MicHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_N)) busy.Add(MicHotkeyText);
+        for (int n = 1; n <= MoveHotkeyCount; n++)
+            if (!hotkeys.Register(MoveHotkeyBaseId + n, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_0 + (uint)n)) busy.Add($"Ctrl+Alt+{n}");
         var notices = new List<string>();
         if (busy.Count > 0) notices.Add($"{string.Join(" e ", busy)} già in uso da un altro programma");
         if (settings.LoadWarning != null) notices.Add(settings.LoadWarning);
@@ -198,6 +205,35 @@ sealed class TrayApp : ApplicationContext
         tray.Icon = trayIcon;
         previous?.Dispose();
         UpdateTooltip(force: true);
+    }
+
+    // ---- Finestre e monitor ----
+
+    /// <summary>Sposta la finestra in uso sul monitor indicato, contando da sinistra.</summary>
+    async Task MoveWindowAsync(int monitor)
+    {
+        if (windowMoving) return;
+        windowMoving = true;
+        try
+        {
+            // Fuori dal thread dell'interfaccia: lo spostamento aspetta la risposta dell'altro programma.
+            string? problem = await Task.Run(() => WindowMover.MoveForegroundTo(monitor)) switch
+            {
+                MoveResult.NoMonitor => $"Il monitor {monitor} non è collegato",
+                MoveResult.Denied => "Windows non permette di spostare questa finestra",
+                MoveResult.NotResponding => "Il programma non risponde: finestra non spostata",
+                _ => null,
+            };
+            if (problem != null) osd.ShowText(problem, 2500, Glyphs.Monitor);
+        }
+        catch (Exception ex)
+        {
+            osd.ShowText("Errore: " + ex.Message, 4000, Glyphs.Monitor);
+        }
+        finally
+        {
+            windowMoving = false;
+        }
     }
 
     // ---- Menu e tooltip ----
